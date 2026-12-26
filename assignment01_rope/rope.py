@@ -1,0 +1,56 @@
+"""Assignment 01   旋转位置编码 RoPE
+
+完成 apply_rope，再在文件末尾回答两个小问题。只需提交本文件。
+"""
+
+import torch
+
+
+def apply_rope(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    position_ids: torch.Tensor,
+    base: float = 10_000.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """按相邻维配对，分别旋转 Q 和 K。
+
+    q              [B, Hq, T, D]
+    k              [B, Hk, T, D]，Hk 可能与 Hq 不同
+    position_ids   [T] 或 [B, T]，torch.long，与 q、k 同设备
+    base           大于 1 的浮点数
+
+    返回 (q_rot, k_rot)。各自保持形状、设备和 dtype，保留梯度。
+    D 为奇数时抛出 ValueError。其他输入保证满足题面约定。
+    """
+    # TODO 1   确定每对特征的频率，构造每个位置的旋转角度。
+    B, Hq, T, D = q.shape
+    B, Hk, T, D = k.shape
+    if position_ids.dim() == 1:
+        position_ids = position_ids.unsqueeze(0)
+    if D % 2 != 0:
+        raise ValueError("Head dimension must be even")
+    w = torch.pow(base, -2*torch.arange(D//2)/D)
+    q_even = q.reshape(B, Hq, T, D//2, 2).transpose(-1,-2)[:, :, :, 0, :]
+    q_odd = q.reshape(B, Hq, T, D//2, 2).transpose(-1,-2)[:, :, :, 1, :]
+    k_even = k.reshape(B, Hk, T, D//2, 2).transpose(-1, -2)[:, :, :, 0, :]
+    k_odd = k.reshape(B, Hk, T, D//2, 2).transpose(-1, -2)[:, :, :, 1, :]
+    angle = (position_ids.unsqueeze(-1) * w).unsqueeze(1)
+    xq_even = q_even * torch.cos(angle) - q_odd * torch.sin(angle)
+    xq_odd = q_even * torch.sin(angle) + q_odd * torch.cos(angle)
+    xk_even = k_even * torch.cos(angle) - k_odd * torch.sin(angle)
+    xk_odd = k_even * torch.sin(angle) + k_odd * torch.cos(angle)
+    xq_new = torch.stack([xq_even, xq_odd], dim=3).transpose(-1,-2).reshape(B, Hq, T, D)
+    xk_new = torch.stack([xk_even, xk_odd], dim=3).transpose(-1,-2).reshape(B, Hk, T, D)
+    # TODO 2   让同一样本的所有注意力头共享角度。
+    # TODO 3   旋转相邻特征，按原有顺序放回最后一维。
+    return (xq_new, xk_new)
+
+
+# 思考 1   某实现保持了向量长度，所有位置同时平移后分数也不变。
+#          这足以证明它正确吗？请给出理由和一个能区分对错的测试。
+# 答：我觉得不一定正确，因为以上两个是rope的特性，只要实现了rope就会有这种情况，而具体还要去看p*w的部分，尤其是p的部分，位置关系事实上很重要，
+# 就好比如思考二中的新加入的token, 如果误实现成了0而不是128, 上诉特性依然会保持，但却不符合顺序.
+
+# 思考 2   已缓存位置 0 至 127 的旋转后 K。第 129 个 token 单独到达。
+#          新 Q 和新 K 应使用什么位置？旧 K 还需要旋转吗？为什么？
+# 答：使用128， 旧的K不用旋转了，因为position_ids在加入新token后，之前的顺序没有发生变化，在保存了KV_CACHE的情况下可以直接用cache
